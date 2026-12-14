@@ -432,6 +432,42 @@ class ExtractionTests(unittest.TestCase):
         self.assertEqual(check(decision("expense", entry("1500")),
                                "Согласовали и оплатили 1500 за доставку").action, "write")
 
+    def test_ruble_expense_reaches_sheets_with_model_selected_wallet(self):
+        text = "минус полторы тысячи Р"
+        wallet = "Константин Р"
+        raw = decision("expense", {
+            **entry("1500", wallet, currency="RUB", project="", article=""),
+            "purpose": "Расход без назначения",
+        })
+        fake_response = {"status": "completed", "output": [api_write(raw)]}
+        send = Mock(return_value=io.BytesIO(json.dumps(fake_response).encode()))
+        result, _ = request_decision(
+            "test-key", DEFAULT_MODEL, CATALOG, text, DAY, SHARED_DDS_CHAT_ID, "ba_roshchupkin", send=send,
+        )
+        payload = json.loads(send.call_args.args[0].data)
+        context = json.loads(payload["input"])
+        self.assertEqual(context["message"], text)
+        self.assertEqual(context["wallet_hints"]["RUB"], wallet)
+        self.assertEqual(context["catalog"]["wallet_currencies"][wallet], "RUB")
+        write_properties = payload["tools"][0]["parameters"]["properties"]
+        entry_properties = write_properties["operations"]["items"]["properties"]["entries"]["items"]["properties"]
+        self.assertIn("RUB", entry_properties["currency"]["enum"])
+        self.assertEqual(result.action, "write")
+        self.assertEqual(len(result.entries), 1)
+        self.assertEqual(result.entries[0].currency, "RUB")
+        writes = build_entry_requests(0, 9, result.entries, "https://t.me/c/3721730980/81")
+        values = writes[0]["updateCells"]["rows"][0]["values"]
+        self.assertEqual(values[1:3], [
+            {"userEnteredValue": {"numberValue": -1500}},
+            {"userEnteredValue": {"stringValue": wallet}},
+        ])
+
+    def test_ruble_wallet_and_currency_must_match(self):
+        for wallet, currency in (("Константин С", "RUB"), ("Константин Р", "KGS")):
+            with self.subTest(wallet=wallet, currency=currency):
+                result = check(decision("expense", entry("1500", wallet, currency=currency)), "−1 500 Р")
+                self.assertEqual((result.action, result.reason), ("review", "wallet"))
+
     def test_article_context_uses_the_current_catalog_and_keeps_official_description(self):
         catalog = Catalog({}, {}, {"3. Финансов": {"group": "Выбытие", "description": "Описание из ДДС"}})
         details = catalog.prompt_data()["article_details"]

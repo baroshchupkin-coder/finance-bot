@@ -11,10 +11,11 @@ from urllib.request import Request, urlopen
 from dds_category import normalize_description
 
 from dds_integration import (
+    CURRENCY_RUB,
     INTERNAL_TRANSFER_EXPENSE_ARTICLE,
     INTERNAL_TRANSFER_INCOME_ARTICLE,
 )
-from shared_dds import SHARED_DDS_OFFICE_CHAT_ID, resolve_shared_wallet
+from shared_dds import KONSTANTIN_RUB_WALLET, SHARED_DDS_OFFICE_CHAT_ID, resolve_shared_wallet
 
 
 DEFAULT_MODEL = "gpt-6.1-sol"
@@ -43,9 +44,11 @@ ARTICLE_HINTS = {
     "Расходы на производство": "Материалы, аренда, доставка и другие расходы на производство; «минус ... производство».",
     "Доходы с производства": "Поступление за продукцию, например оплата, аванс или доплата за модульный дом.",
 }
+SUPPORTED_CURRENCIES = ("KGS", "USD", "USDT", CURRENCY_RUB)
 WALLET_CURRENCIES = {
     "Александр С": "KGS", "Александр D": "USD", "Александр U": "USDT",
     "Константин С": "KGS", "Константин U": "USDT", "Офис подотчет": "KGS",
+    KONSTANTIN_RUB_WALLET: CURRENCY_RUB,
     "р/c ОР": "KGS", "р/c СТ": "KGS", "р/c ВЛ": "KGS", "р/c СКП": "KGS",
 }
 QUESTIONS = {
@@ -129,7 +132,7 @@ def _operations_schema(*, write=False):
     string = {"type": "string"}
     entry = _object({
         "date": string, "side": {"type": "string", "enum": ["debit", "credit"]},
-        "amount": string, "currency": {"type": "string", "enum": ["KGS", "USD", "USDT"]},
+        "amount": string, "currency": {"type": "string", "enum": list(SUPPORTED_CURRENCIES)},
         "wallet": string, "counterparty": string, "purpose": string,
         "project": string, "article": string,
     })
@@ -298,7 +301,7 @@ def _validated_rows(operation, catalog, message_date, default_date, source_text)
         if len(amount.normalize().as_tuple().digits) > 15:
             return _blocked("amount")
 
-        if currency not in {"KGS", "USD", "USDT"}:
+        if currency not in SUPPORTED_CURRENCIES:
             return _blocked("currency")
         if wallet and (wallet not in catalog.wallets or catalog.wallets[wallet] not in {None, currency}):
             return _blocked("wallet")
@@ -434,7 +437,7 @@ def request_decision(api_key, model, catalog, text, message_date, chat_id, usern
         "message_date": message_date.isoformat(),
         "office_chat": chat_id == SHARED_DDS_OFFICE_CHAT_ID,
         "wallet_hints": {c: resolve_shared_wallet(chat_id, username, c, "")
-                         for c in ("KGS", "USD", "USDT")},
+                         for c in SUPPORTED_CURRENCIES},
         "message": text, "replies": replies, "catalog": catalog.prompt_data(),
         "parent_context_for_classification_only": parent_text,
         "reviewed_examples": list(reviewed_examples),

@@ -5,6 +5,7 @@ from decimal import Decimal
 
 from dds_integration import (
     CURRENCY_KGS,
+    CURRENCY_RUB,
     CURRENCY_USD,
     CURRENCY_USDT,
     add_message_link,
@@ -17,6 +18,7 @@ SHARED_DDS_SPREADSHEET_ID = "1U8fsHqDhQl69fwXAVHlAhwzFQLpF1pWpEjzUV6351Lw"
 SHARED_DDS_CHAT_ID = -1003721730980
 SHARED_DDS_OFFICE_CHAT_ID = -1003764038215
 SHARED_DDS_CHAT_IDS = frozenset({SHARED_DDS_CHAT_ID, SHARED_DDS_OFFICE_CHAT_ID})
+KONSTANTIN_RUB_WALLET = "Константин Р"
 
 _ALEXANDER_WALLETS = {
     CURRENCY_KGS: "Александр С",
@@ -26,6 +28,7 @@ _ALEXANDER_WALLETS = {
 _KONSTANTIN_WALLETS = {
     CURRENCY_KGS: "Константин С",
     CURRENCY_USDT: "Константин U",
+    CURRENCY_RUB: KONSTANTIN_RUB_WALLET,
 }
 OFFICE_WALLET = "Офис подотчет"
 _OFFICE_DATE_PREFIX = re.compile(
@@ -50,17 +53,19 @@ _PERSONAL_BALANCE_CELLS = (
     ("Александр D", 1, 2),
     ("Константин U", 0, 5),
     ("Константин С", 1, 5),
+    (KONSTANTIN_RUB_WALLET, 1, 4),
 )
 _ACCOUNT_BALANCE_WALLETS = tuple(dict.fromkeys(_ACCOUNT_WALLETS.values())) + (OFFICE_WALLET,)
 _BALANCE_VALUE = re.compile(
-    r"([+\-−]?)\s*([U$]?)\s*(\d+(?:[ \u00a0\u202f]\d{3})*(?:[,.]\d+)?)",
+    r"([+\-−]?)\s*([U$]?)\s*(\d+(?:[ \u00a0\u202f]\d{3})*(?:[,.]\d+)?)(?:\s*(₽))?",
     re.IGNORECASE,
 )
-_BALANCE_UNITS = {"U": "USDT", "$": "$", "": "сом"}
+_BALANCE_UNITS = {"U": "USDT", "$": "$", "₽": "₽", "": "сом"}
 _BALANCE_TOTALS = (
     ("сом", (_ALEXANDER_WALLETS[CURRENCY_KGS], _KONSTANTIN_WALLETS[CURRENCY_KGS], *_ACCOUNT_BALANCE_WALLETS)),
     ("$", (_ALEXANDER_WALLETS[CURRENCY_USD],)),
     ("USDT", (_ALEXANDER_WALLETS[CURRENCY_USDT], _KONSTANTIN_WALLETS[CURRENCY_USDT])),
+    ("₽", (KONSTANTIN_RUB_WALLET,)),
 )
 
 
@@ -127,22 +132,31 @@ def _balance_cell(rows, row, column):
     return str(rows[row][column]).strip() if row < len(rows) and column < len(rows[row]) else ""
 
 
-def format_shared_balance(value):
+def _parse_balance_value(value):
     match = _BALANCE_VALUE.fullmatch(value)
     if not match:
+        return None
+    sign, prefix, number, suffix = match.groups()
+    if prefix and suffix:
+        return None
+    return sign, number, _BALANCE_UNITS[prefix.upper() or suffix or ""]
+
+
+def format_shared_balance(value):
+    balance = _parse_balance_value(value)
+    if not balance:
         return "нет данных"
-    sign, marker, number = match.groups()
-    unit = _BALANCE_UNITS[marker.upper()]
+    sign, number, unit = balance
     return f"{sign}{number.strip()} {unit}"
 
 
 def _format_balance_total(values, wallets, unit):
     total = Decimal(0)
     for wallet in wallets:
-        match = _BALANCE_VALUE.fullmatch(values.get(wallet, ""))
-        if not match or _BALANCE_UNITS[match.group(2).upper()] != unit:
+        balance = _parse_balance_value(values.get(wallet, ""))
+        if not balance or balance[2] != unit:
             return f"{unit}: нет данных"
-        sign, _, number = match.groups()
+        sign, number, _ = balance
         amount = Decimal("".join(number.split()).replace(",", "."))
         total += -amount if sign in {"-", "−"} else amount
     formatted = f"{total:,.2f}".replace(",", " ").replace(".", ",")
