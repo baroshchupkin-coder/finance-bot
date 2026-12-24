@@ -4,6 +4,23 @@ from decimal import Decimal, InvalidOperation
 
 
 TAXI_SUMMARY_DAYS = {5, 20}
+TAXI_APPROVER_COLUMNS = ("taxi_approver_tag", "taxi_approver_chat_id")
+
+
+def taxi_approval_recipient(project_rows):
+    if not project_rows or tuple(project_rows[0][5:7]) != TAXI_APPROVER_COLUMNS:
+        return "", None
+
+    # The setting is global; sorting the project table can move its row.
+    recipients = set()
+    for row in project_rows[1:]:
+        if len(row) <= 6:
+            continue
+        username = str(row[5] or "").strip().lstrip("@").casefold()
+        chat_id = str(row[6] or "").strip()
+        if username and chat_id.isascii() and chat_id.isdecimal() and int(chat_id) > 0:
+            recipients.add((username, int(chat_id)))
+    return recipients.pop() if len(recipients) == 1 else ("", None)
 
 
 def taxi_period_for_run_date(run_date):

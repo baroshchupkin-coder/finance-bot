@@ -1,5 +1,7 @@
 from datetime import date
 
+from taxi_reimbursements import taxi_approval_recipient
+
 
 REQUEST_ID_COL = 0
 PROJECT_COL = 3
@@ -55,6 +57,12 @@ def project_settings_by_name(project_rows):
     return result
 
 
+def invoice_approver(row, project, taxi_approver):
+    if taxi_approver and cell(row, EXPENSE_CATEGORY_COL) == TAXI_EXPENSE_CATEGORY:
+        return taxi_approver
+    return normalize_username(project.get("approver_tag"))
+
+
 def _sort_key(item):
     due_date = item.get("payment_due_date") or date.max.isoformat()
     request_id = item.get("request_id", "")
@@ -101,9 +109,10 @@ def build_dashboard(
     }
     is_finance_viewer = normalized_user in finance_viewers
     projects = project_settings_by_name(project_rows)
+    taxi_approver, _ = taxi_approval_recipient(project_rows)
     approvals = []
     payments = []
-    can_approve = any(
+    can_approve = normalized_user == taxi_approver or any(
         normalize_username(settings.get("approver_tag")) == normalized_user
         for settings in projects.values()
     )
@@ -127,7 +136,7 @@ def build_dashboard(
 
         if (
             status == STATUS_PENDING_APPROVAL
-            and normalize_username(project.get("approver_tag")) == normalized_user
+            and invoice_approver(row, project, taxi_approver) == normalized_user
         ):
             approvals.append(invoice_item(row, "approval"))
 
@@ -164,9 +173,10 @@ def user_can_manage(row, project_rows, username, stage):
     if stage == "approval":
         projects = project_settings_by_name(project_rows)
         project = projects.get(normalize_username(cell(row, PROJECT_COL)), {})
+        taxi_approver, _ = taxi_approval_recipient(project_rows)
         return (
             cell(row, STATUS_COL) == STATUS_PENDING_APPROVAL
-            and normalize_username(project.get("approver_tag")) == normalized_user
+            and invoice_approver(row, project, taxi_approver) == normalized_user
         )
 
     return (

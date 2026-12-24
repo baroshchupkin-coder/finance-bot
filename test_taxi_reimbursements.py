@@ -3,14 +3,28 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from taxi_reimbursements import (
+    TAXI_APPROVER_COLUMNS,
     format_taxi_amount,
     format_taxi_period,
     group_taxi_entries,
     is_taxi_summary_time,
     parse_taxi_amount,
+    taxi_approval_recipient,
     taxi_period_for_run_date,
     taxi_summary_key,
 )
+
+
+class TaxiApprovalSettingsTests(unittest.TestCase):
+    def test_reads_one_global_recipient_after_the_project_rows_are_sorted(self):
+        rows = [
+            ["project", "", "", "", "", *TAXI_APPROVER_COLUMNS],
+            ["VL"],
+            ["ОР", "", "", "", "", " @TaxiLead ", "999123"],
+        ]
+        self.assertEqual(taxi_approval_recipient(rows), ("taxilead", 999123))
+        rows.append(["ЮБ", "", "", "", "", "@Other", "999456"])
+        self.assertEqual(taxi_approval_recipient(rows), ("", None))
 
 
 class TaxiPeriodTests(unittest.TestCase):

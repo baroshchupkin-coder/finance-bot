@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 
 NOVOSIBIRSK = timezone(timedelta(hours=7))
@@ -47,6 +47,7 @@ def load_reminder_namespace(sheet, send):
     namespace = {
         "asyncio": asyncio, "logging": logging, "datetime": datetime,
         "sheet": sheet, "send_pending_approval_invoice": send, "approval_resend_claims": set(),
+        "queue_taxi_approval_notice": Mock(),
         "REQUEST_ID_COL": 0, "STATUS_COL": 7, "APPROVER_CHAT_ID_COL": 8,
         "LAST_INVOICE_MESSAGE_CHAT_ID_COL": 20, "LAST_INVOICE_MESSAGE_ID_COL": 21,
         "APPROVAL_LAST_SENT_AT_COL": 26, "STATUS_PENDING_APPROVAL": "На согласовании",
@@ -83,11 +84,21 @@ class ApprovalReminderTests(unittest.IsolatedAsyncioTestCase):
         return await namespace["resend_pending_approval_invoice"](self.bot, 993, self.row, now or self.now)
 
     async def test_claim_precedes_send_and_replaces_old_message_after_saving(self):
-        self.assertIs(await self.resend(), self.message)
+        namespace = load_reminder_namespace(self.sheet, self.send)
+        sent = await namespace["resend_pending_approval_invoice"](self.bot, 993, self.row, self.now)
+        self.assertIs(sent, self.message)
+        namespace["queue_taxi_approval_notice"].assert_not_called()
         self.assertEqual(self.events, ["claim", "send", "save", "delete:100"])
         self.assertEqual(self.sheet.row[20:22], ["-1001", "101"])
         self.assertIsNone(await self.resend(self.now + timedelta(minutes=5)))
         self.send.assert_awaited_once()
+
+    async def test_first_successful_delivery_can_notify_taxi_owner(self):
+        self.row[20:22] = ["", ""]
+        self.sheet.row[20:22] = ["", ""]
+        namespace = load_reminder_namespace(self.sheet, self.send)
+        await namespace["resend_pending_approval_invoice"](self.bot, 993, self.row, self.now)
+        namespace["queue_taxi_approval_notice"].assert_called_once_with(self.row, -1001, 101)
 
     async def test_sheet_failure_after_send_keeps_original_and_does_not_resend_same_day(self):
         self.sheet.save_failure = "before_commit"

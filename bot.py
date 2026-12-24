@@ -45,6 +45,7 @@ from taxi_reimbursements import (
     group_taxi_entries,
     is_taxi_summary_time,
     parse_taxi_amount,
+    taxi_approval_recipient,
     taxi_period_for_run_date,
     taxi_summary_key,
 )
@@ -1593,6 +1594,7 @@ async def ensure_taxi_summary_message(bot, sheet_row_number, row):
         str(sent_message.chat_id)
     )
     save_last_invoice_message(sheet_row_number, sent_message)
+    queue_taxi_approval_notice(row, sent_message.chat_id, sent_message.message_id)
 
 
 async def send_scheduled_taxi_summaries(context: ContextTypes.DEFAULT_TYPE):
@@ -1956,6 +1958,8 @@ async def resend_pending_approval_invoice(bot, sheet_row_number, row, now):
                         logging.exception("Could not remove unsaved approval reminder for request %s", request_id)
                 raise
 
+        if not previous_message_id:
+            queue_taxi_approval_notice(row, sent_message.chat_id, sent_message.message_id)
         if previous_chat_id and previous_message_id:
             try:
                 await bot.delete_message(
@@ -2230,6 +2234,49 @@ def telegram_api_request(method, data, files=None):
 
     raise RuntimeError("Telegram API error: request retry exhausted")
 
+def send_taxi_approval_notice(row, approval_chat_id, approval_message_id):
+    request_id = get_cell(row, REQUEST_ID_COL)
+    try:
+        _, recipient_chat_id = taxi_approval_recipient(projects_sheet.get_all_values())
+        if not recipient_chat_id or recipient_chat_id == approval_chat_id:
+            return
+
+        data = {
+            "chat_id": str(recipient_chat_id),
+            "text": (
+                f"Счёт #{request_id} за такси на согласование\n\n"
+                f"Проект: {get_cell(row, 3)}\n"
+                f"Кому: {get_cell(row, 4)}\n"
+                f"Сумма: {get_cell(row, 5)}\n"
+                f"Отправлено: {format_invoice_creator(row)}"
+            ),
+        }
+        buttons = []
+        message_link = telegram_message_link(approval_chat_id, approval_message_id)
+        if message_link:
+            buttons.append([{"text": "Открыть счёт в чате", "url": message_link}])
+        if WEBAPP_URL:
+            buttons.append([{"text": "Мини-приложение", "web_app": {"url": WEBAPP_URL}}])
+        if buttons:
+            data["reply_markup"] = json.dumps({"inline_keyboard": buttons}, ensure_ascii=False)
+        telegram_api_request("sendMessage", data)
+    except Exception as exc:
+        logging.warning("Could not notify taxi approver for request %s (%s)", request_id, type(exc).__name__)
+
+
+def queue_taxi_approval_notice(row, approval_chat_id, approval_message_id):
+    if not is_taxi_invoice(row) or not approval_message_id:
+        return
+    try:
+        Thread(
+            target=send_taxi_approval_notice,
+            args=(list(row), approval_chat_id, approval_message_id),
+            daemon=True,
+        ).start()
+    except RuntimeError as exc:
+        logging.warning("Could not queue taxi approval notice (%s)", type(exc).__name__)
+
+
 def approval_reply_markup(request_id):
     return json.dumps({
         "inline_keyboard": [[
@@ -2367,6 +2414,7 @@ def create_request_from_miniapp(form):
             actual_chat_id,
             sent_message_id
         )
+        queue_taxi_approval_notice(row, actual_chat_id, sent_message_id)
 
     return request_id
 
@@ -3376,6 +3424,7 @@ async def submit_telegram_invoice(update, context, state, *, workflow_key=""):
         )
         return
 
+    queue_taxi_approval_notice(row, sent_message.chat_id, sent_message.message_id)
     confirmation_text = f"Счёт #{request_id} принят и отправлен на согласование.\n\n"
     if not is_taxi_invoice(row):
         confirmation_text += f"Дата оплаты: {get_payment_date_text(row)}\n\n"

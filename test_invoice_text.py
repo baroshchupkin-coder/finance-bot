@@ -1,5 +1,6 @@
 import ast
 import asyncio
+import json
 import logging
 import re
 import unittest
@@ -9,6 +10,7 @@ from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+from dds_integration import telegram_message_link
 from invoice_text import (
     TELEGRAM_INVOICE_KEY_PREFIX,
     amount_from_invoice_comment,
@@ -16,7 +18,7 @@ from invoice_text import (
     parse_invoice_text,
 )
 from payment_schedule import format_payment_date, parse_payment_date
-from taxi_reimbursements import parse_taxi_amount
+from taxi_reimbursements import parse_taxi_amount, taxi_approval_recipient
 
 
 QUICK_TEXT = (
@@ -146,6 +148,8 @@ def load_bot_functions(sheet, sender):
         "get_expense_category", "is_taxi_invoice", "format_approval_reminder_timestamp",
         "format_invoice_creator", "format_user_tag", "get_invoice_payer_tag",
         "build_invoice_details", "build_pending_approval_invoice_text", "build_payment_invoice_text",
+        "send_taxi_approval_notice", "queue_taxi_approval_notice", "create_request_from_miniapp",
+        "ensure_taxi_summary_message",
     }
     nodes = [
         node for node in tree.body
@@ -172,6 +176,14 @@ def load_bot_functions(sheet, sender):
         "parse_invoice_text": parse_invoice_text, "parse_taxi_amount": parse_taxi_amount,
         "is_invoice_amount": is_invoice_amount, "amount_from_invoice_comment": amount_from_invoice_comment,
         "TELEGRAM_INVOICE_KEY_PREFIX": TELEGRAM_INVOICE_KEY_PREFIX,
+        "json": json, "Thread": Mock(), "telegram_api_request": Mock(),
+        "telegram_message_link": telegram_message_link, "taxi_approval_recipient": taxi_approval_recipient,
+        "WEBAPP_URL": "https://example.test/miniapp",
+        "projects_sheet": SimpleNamespace(get_all_values=Mock(return_value=[
+            ["project", "payment_chat_id", "payer_tag", "approval_chat_id", "approver_tag",
+             "taxi_approver_tag", "taxi_approver_chat_id"],
+            ["VL", "-100102", "@payer", "-100101", "@approver", "@TaxiLead", "999123"],
+        ])),
     }
     exec(compile(ast.Module(body=nodes, type_ignores=[]), "bot.py", "exec"), env)
     return env
@@ -211,6 +223,7 @@ class QuickInvoiceWorkflowTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(row[19:24], ["telegram-invoice|42:100", "", "", "Сервисы", "2026-11-25"])
         self.approval.assert_awaited_once_with(self.bot, -100101, row)
+        self.env["Thread"].assert_not_called()
         self.assertEqual(self.sheet.updates[-1]["values"], [["-100101", "355"]])
         self.assertIn("Счёт #893 принят", reply.call_args.args[0])
         rendered = self.env["build_pending_approval_invoice_text"](row)
@@ -295,6 +308,46 @@ class QuickInvoiceWorkflowTests(unittest.IsolatedAsyncioTestCase):
         row = self.sheet.rows[-1]
         self.assertEqual((row[9], row[22], row[23]), ("file-test", "Такси", ""))
         self.approval.assert_awaited_once_with(self.bot, -100103, row)
+        self.env["Thread"].assert_called_once()
+        self.env["Thread"].return_value.start.assert_called_once()
+        job = self.env["Thread"].call_args.kwargs
+        job["target"](*job["args"])
+        method, data = self.env["telegram_api_request"].call_args.args
+        self.assertEqual((method, data["chat_id"]), ("sendMessage", "999123"))
+        self.assertIn("Счёт #893 за такси", data["text"])
+        self.assertIn("Проект: TAXI", data["text"])
+        self.assertEqual(json.loads(data["reply_markup"])["inline_keyboard"][0][0]["url"],
+                         "https://t.me/c/101/355")
+        await self.send(text, document=SimpleNamespace(file_id="file-test"))
+        self.env["Thread"].assert_called_once()
+
+    def test_new_miniapp_taxi_request_keeps_group_and_schedules_personal_notice(self):
+        self.env.update(
+            form_value=lambda form, key: form.get(key, ""),
+            get_miniapp_user=Mock(return_value={"id": 42, "username": "current_author"}),
+            get_uploaded_file=Mock(return_value=None),
+            send_approval_request_via_api=Mock(return_value=("", 355, -100101)),
+            save_last_invoice_message_ids=Mock(),
+        )
+        request_id = self.env["create_request_from_miniapp"]({
+            "project": "VL", "expense_category": "Такси", "target": "Иван", "amount": "450 сом",
+            "comment": "Поездка в офис",
+        })
+        self.assertEqual(request_id, "893")
+        self.env["save_last_invoice_message_ids"].assert_called_once_with(3, -100101, 355)
+        self.assertEqual(self.env["Thread"].call_args.kwargs["args"][1:], (-100101, 355))
+
+    async def test_taxi_summary_saves_original_and_queues_notice(self):
+        row = [""] * 27
+        row[0], row[8], row[22] = "893", "-100101", "Такси"
+        self.sheet.update_cell = Mock()
+        self.env["save_last_invoice_message"] = Mock()
+        await self.env["ensure_taxi_summary_message"](self.bot, 3, row)
+        self.env["save_last_invoice_message"].assert_called_once_with(3, self.approval.return_value)
+        self.assertEqual(self.env["Thread"].call_args.kwargs["args"][1:], (-100101, 355))
+        row[21] = "355"
+        await self.env["ensure_taxi_summary_message"](self.bot, 3, row)
+        self.env["Thread"].assert_called_once()
 
     async def test_same_telegram_message_never_appends_or_sends_again(self):
         await self.send(QUICK_TEXT)

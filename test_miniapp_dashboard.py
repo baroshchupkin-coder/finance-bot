@@ -44,6 +44,27 @@ class MiniAppDashboardTests(unittest.TestCase):
         dashboard = build_dashboard(rows, self.projects, "approver")
         self.assertEqual([item["request_id"] for item in dashboard["approvals"]], ["1"])
 
+    def test_taxi_approver_is_global_and_other_invoices_keep_their_approver(self):
+        projects = [
+            [*self.projects[0], "taxi_approver_tag", "taxi_approver_chat_id"],
+            self.projects[1],
+            ["VL", "-1005", "@OtherPayer", "-1006", "@Approver", "@TaxiLead", "999123"],
+        ]
+        rows = [
+            ["ID"],
+            request_row(1, "VL", "На согласовании", category="Такси"),
+            request_row(2, "ОР", "На согласовании", category="Такси"),
+            request_row(3, "ОР", "На согласовании"),
+        ]
+        self.assertEqual([i["request_id"] for i in build_dashboard(rows, projects, "taxilead")["approvals"]],
+                         ["1", "2"])
+        self.assertEqual([i["request_id"] for i in build_dashboard(rows, projects, "approver")["approvals"]],
+                         ["3"])
+        self.assertTrue(user_can_manage(rows[1], projects, "taxilead", "approval"))
+        self.assertFalse(user_can_manage(rows[1], projects, "approver", "approval"))
+        self.assertFalse(user_can_manage(rows[3], projects, "taxilead", "approval"))
+        self.assertTrue(user_can_manage(rows[2], self.projects, "approver", "approval"))
+
     def test_payer_sees_only_dispatched_unpaid_invoices(self):
         rows = [
             ["ID"],
